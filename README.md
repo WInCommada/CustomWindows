@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🪟 CustomWindows
+<img src="icon.ico" alt="Иконка CustomWindows" width="128" height="128">
+
+# CustomWindows
 
 **Центр настройки и кастомизации Windows 10 / 11**
 
