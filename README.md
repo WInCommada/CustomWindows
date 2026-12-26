@@ -8,7 +8,6 @@
 
 ![Windows 10](https://img.shields.io/badge/Windows-10-0078D6?style=for-the-badge)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0067C0?style=for-the-badge)
-![x64](https://img.shields.io/badge/arch-x64-555555?style=for-the-badge)
 
 [Возможности](#-возможности) •
 [Интерфейс](#-интерфейс) •
