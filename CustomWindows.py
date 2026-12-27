@@ -1458,18 +1458,28 @@ def build_tweaks() -> list[TweakItem]:
         r"SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications"
     )
 
+    CLASSIC_MENU_CLSIDS = (
+        r"{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}",
+        r"{51668040-5e31-4023-bbe3-149163bd80f1}",
+    )
+
     def get_classic_menu() -> bool:
-        return reg_key_exists(
-            HKCU,
-            r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32",
+        return any(
+            reg_key_exists(
+                HKCU,
+                rf"Software\Classes\CLSID\{clsid}\InprocServer32",
+            )
+            for clsid in CLASSIC_MENU_CLSIDS
         )
 
     def set_classic_menu(enabled: bool) -> None:
-        base = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
-        if enabled:
-            reg_write(HKCU, base + r"\InprocServer32", "", "", winreg.REG_SZ)
-        else:
-            reg_delete_tree(HKCU, base)
+        for clsid in CLASSIC_MENU_CLSIDS:
+            base = rf"Software\Classes\CLSID\{clsid}"
+            if enabled:
+                reg_write(HKCU, base + r"\InprocServer32", "", "", winreg.REG_SZ)
+            else:
+                reg_delete_tree(HKCU, base)
+        restart_explorer(with_start_menu=True)
 
     def get_no_shortcut_suffix() -> bool:
         tpl = reg_read(HKCU, NAMING_TEMPLATES_PATH, "ShortcutNameTemplate", None)
@@ -2347,7 +2357,6 @@ def build_tweaks() -> list[TweakItem]:
             description="Возвращает полное классическое меню ПКМ без нажатия «Показать дополнительные параметры».",
             category="Кастомизация",
             win11_only=True,
-            needs_explorer_restart=True,
             getter=get_classic_menu,
             setter=set_classic_menu,
         ),
@@ -5205,7 +5214,10 @@ class WindowsTweakerWindow(QMainWindow):
         update_query = not query or any(term in query for term in (
             "update", "обнов", "windows update", "драйвер", "кэш", "кеш", "верси"
         ))
-        show_update = self.current_category == "Центр обновления" and update_query
+        show_update = (
+            self.current_category in ("Все настройки", "Центр обновления")
+            and update_query
+        )
         self.update_page.setVisible(show_update)
         if show_update:
             visible_count += 1
