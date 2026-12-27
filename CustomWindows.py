@@ -2661,7 +2661,7 @@ def build_tweaks() -> list[TweakItem]:
         TweakItem(
             id="defender_disable_policy",
             title="Отключить антивирус Windows Defender (политика DisableAntiSpyware)",
-            description="Записывает групповые политики DisableAntiSpyware и DisableAntiVirus. Срабатывает после отключения Защиты от подделки и перезагрузки.",
+            description="Обратимо записывает политики отключения Defender; компоненты Windows не удаляются. Защита от подделки может блокировать изменения; может потребоваться перезагрузка. Новые версии Windows могут игнорировать эти политики.",
             category="Безопасность",
             needs_admin=True,
             needs_reboot=True,
@@ -3847,6 +3847,327 @@ class WallpaperCard(QFrame):
             QMessageBox.warning(self, "Ошибка обоев", str(exc))
 
 
+class WindowsUpdatePage(QFrame):
+    POLICY = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
+    AU_POLICY = POLICY + r"\AU"
+
+    def __init__(self, on_status: Callable[[str], None], parent=None):
+        super().__init__(parent)
+        self.on_status = on_status
+        self.en = False
+        self._paused_services = None
+        self.setObjectName("TweakCard")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 18)
+        outer.setSpacing(14)
+
+        self.heading = QLabel("Центр обновления Windows")
+        self.heading.setStyleSheet("font-size: 24px; font-weight: 600; color: #f4f4f4;")
+        outer.addWidget(self.heading)
+
+        self.pause_label = QLabel("Приостановить обновления Windows")
+        outer.addWidget(self.pause_label)
+        self.pause_btn = QPushButton("Приостановить")
+        self.pause_btn.setFixedWidth(150)
+        self.pause_btn.clicked.connect(self.toggle_update_services)
+        outer.addWidget(self.pause_btn, 0, Qt.AlignLeft)
+
+        self.cache_label = QLabel("Очистить кэш Windows Update")
+        outer.addWidget(self.cache_label)
+        self.cache_btn = QPushButton("Очистить")
+        self.cache_btn.setMinimumWidth(150)
+        self.cache_btn.clicked.connect(self.clear_cache)
+        outer.addWidget(self.cache_btn, 0, Qt.AlignLeft)
+
+        self.version_label = QLabel("Заблокировать обновления на выбранной версии Windows")
+        outer.addWidget(self.version_label)
+        version_row = QHBoxLayout()
+        self.version_combo = QComboBox()
+        self.version_combo.addItems(["22H2", "23H2", "24H2", "25H2", "26H2"])
+        self.version_combo.setMinimumWidth(150)
+        version_row.addWidget(self.version_combo)
+        self.block_btn = QPushButton("Заблокировать")
+        self.block_btn.clicked.connect(self.block_version)
+        version_row.addWidget(self.block_btn)
+        self.unblock_btn = QPushButton("Снять блокировку")
+        self.unblock_btn.clicked.connect(self.unblock_version)
+        version_row.addWidget(self.unblock_btn)
+        version_row.addStretch()
+        outer.addLayout(version_row)
+
+        self.update_switch = self.add_switch_row(
+            outer, "Отключить автоматические обновления Windows", "disable_updates"
+        )
+        self.driver_switch = self.add_switch_row(
+            outer, "Отключить обновление драйверов через Центр обновления", "disable_drivers"
+        )
+        self.diagnostic_switch = self.add_switch_row(
+            outer, "Ограничить отправку диагностических данных", "limit_diagnostics"
+        )
+
+        self.reserved_label = QLabel("Зарезервированное хранилище обновлений")
+        outer.addWidget(self.reserved_label)
+        self.reserved_btn = QPushButton("Отключить резерв хранилища")
+        self.reserved_btn.clicked.connect(self.disable_reserved_storage)
+        outer.addWidget(self.reserved_btn, 0, Qt.AlignLeft)
+        outer.addStretch()
+
+    def add_switch_row(self, layout, text, key):
+        row = QHBoxLayout()
+        label = QLabel(text)
+        label.setWordWrap(True)
+        row.addWidget(label, 1)
+        state_label = QLabel("Выкл.")
+        row.addWidget(state_label)
+        switch = ToggleSwitch()
+        switch.state_label = state_label
+        switch.title_label = label
+        switch.toggled.connect(lambda checked: self.update_switch_label(switch, checked))
+        switch.setToolTip(text)
+        switch.toggled.connect(lambda checked, k=key, sw=switch: self.set_policy_toggle(k, sw, checked))
+        row.addWidget(switch)
+        layout.addLayout(row)
+        if not is_admin():
+            switch.setEnabled(False)
+        return switch
+
+    def update_switch_label(self, switch, checked):
+        switch.state_label.setText(("On" if checked else "Off") if self.en else ("Вкл." if checked else "Выкл."))
+
+    def set_language(self, en: bool) -> None:
+        self.en = en
+        for switch, ru, english in (
+            (self.update_switch, "Отключить автоматические обновления Windows", "Disable automatic Windows updates"),
+            (self.driver_switch, "Отключить обновление драйверов через Центр обновления", "Disable driver updates through Windows Update"),
+            (self.diagnostic_switch, "Ограничить отправку диагностических данных", "Limit diagnostic data"),
+        ):
+            switch.title_label.setText(english if en else ru)
+            self.update_switch_label(switch, switch.isChecked())
+        self.heading.setText("Windows Update" if en else "Центр обновления Windows")
+        self.pause_label.setText("Pause Windows Update" if en else "Приостановить обновления Windows")
+        self.pause_btn.setText(("Resume" if self._paused_services is not None else "Pause") if en else ("Возобновить" if self._paused_services is not None else "Приостановить"))
+        self.cache_label.setText("Clear downloaded Windows Update files" if en else "Очистить загруженные файлы Windows Update")
+        self.cache_btn.setText("Clear" if en else "Очистить")
+        self.version_label.setText("Block updates on a selected Windows version" if en else "Заблокировать обновления на выбранной версии Windows")
+        self.block_btn.setText("Block" if en else "Заблокировать")
+        self.unblock_btn.setText("Unblock" if en else "Снять блокировку")
+        self.reserved_label.setText("Reserved storage for updates" if en else "Зарезервированное хранилище обновлений")
+        self.reserved_btn.setText("Disable reserved storage" if en else "Отключить резерв хранилища")
+
+    @staticmethod
+    def _service_running(service):
+        result = subprocess.run(
+            ["sc.exe", "query", service], capture_output=True, text=True,
+            errors="replace", timeout=10, creationflags=CREATE_NO_WINDOW
+        )
+        return bool(re.search(r"\bRUNNING\b", result.stdout, re.IGNORECASE))
+
+    @staticmethod
+    def _service_action(action, service):
+        result = subprocess.run(
+            ["net.exe", action, service, "/y"], capture_output=True, text=True,
+            errors="replace", timeout=45, creationflags=CREATE_NO_WINDOW
+        )
+        if result.returncode and action == "stop" and not WindowsUpdatePage._service_running(service):
+            return
+        if result.returncode:
+            detail = (result.stdout or result.stderr or "").strip()
+            raise RuntimeError(detail or f"{action} {service} failed ({result.returncode})")
+
+    def toggle_update_services(self):
+        if not is_admin():
+            QMessageBox.information(self, "Нужны права администратора" if not self.en else "Administrator required",
+                                    "Запустите программу от администратора." if not self.en else "Run the app as administrator.")
+            return
+        services = ("wuauserv", "bits")
+        if self._paused_services is None:
+            running = [name for name in services if self._service_running(name)]
+            if not running:
+                self.on_status("Службы обновления уже остановлены." if not self.en else "Update services are already stopped.")
+                return
+            if not ask(self, "Приостановить Windows Update" if not self.en else "Pause Windows Update",
+                       "Временно остановить службы обновлений? Автоматические обновления не будут работать, пока вы не нажмёте «Возобновить»." if not self.en
+                       else "Temporarily stop update services? Updates will not run until you press Resume."):
+                return
+            stopped = []
+            try:
+                self.on_status("Останавливаются службы Windows Update и BITS…" if not self.en else "Stopping Windows Update and BITS services…")
+                QApplication.processEvents()
+                for service in running:
+                    self._service_action("stop", service)
+                    stopped.append(service)
+                self._paused_services = running
+                self.pause_btn.setText("Возобновить" if not self.en else "Resume")
+                self.on_status("Службы обновлений приостановлены. Нажмите «Возобновить», чтобы включить их снова." if not self.en else "Update services paused. Press Resume to start them again.")
+            except Exception as exc:
+                for service in reversed(stopped):
+                    try:
+                        self._service_action("start", service)
+                    except Exception:
+                        pass
+                QMessageBox.warning(self, "Windows Update", str(exc))
+                self.on_status(f"Не удалось приостановить обновления: {exc}" if not self.en else f"Could not pause updates: {exc}")
+        else:
+            try:
+                self.on_status("Запускаются службы обновлений…" if not self.en else "Starting update services…")
+                for service in self._paused_services:
+                    self._service_action("start", service)
+                self._paused_services = None
+                self.pause_btn.setText("Приостановить" if not self.en else "Pause")
+                self.on_status("Службы обновлений возобновлены." if not self.en else "Update services resumed.")
+            except Exception as exc:
+                QMessageBox.warning(self, "Windows Update", str(exc))
+                self.on_status(f"Не удалось возобновить обновления: {exc}" if not self.en else f"Could not resume updates: {exc}")
+
+    def clear_cache(self):
+        if not is_admin():
+            QMessageBox.information(self, "Нужны права администратора" if not self.en else "Administrator required",
+                                    "Запустите программу от администратора." if not self.en else "Run the app as administrator.")
+            return
+        if not ask(self, "Очистить кэш Windows Update" if not self.en else "Clear Windows Update cache",
+                   "Удалить уже загруженные файлы обновлений? Windows сможет скачать их снова." if not self.en
+                   else "Delete downloaded update files? Windows can download them again."):
+            return
+        cache_dir = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "SoftwareDistribution", "Download")
+        was_paused = set(self._paused_services or ())
+        running = [name for name in ("wuauserv", "bits") if self._service_running(name)]
+        stopped = []
+        try:
+            self.on_status("Останавливаются службы и очищается кэш Windows Update…" if not self.en else "Stopping services and clearing Windows Update cache…")
+            QApplication.processEvents()
+            for service in running:
+                self._service_action("stop", service)
+                stopped.append(service)
+            if os.path.isdir(cache_dir):
+                for name in os.listdir(cache_dir):
+                    item = os.path.join(cache_dir, name)
+                    if os.path.isdir(item) and not os.path.islink(item):
+                        shutil.rmtree(item)
+                    else:
+                        os.remove(item)
+            self.on_status("Кэш Windows Update очищен." if not self.en else "Windows Update cache cleared.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Windows Update", str(exc))
+            self.on_status(f"Ошибка очистки кэша: {exc}" if not self.en else f"Cache cleanup failed: {exc}")
+        finally:
+            for service in reversed(stopped):
+                if service not in was_paused:
+                    try:
+                        self._service_action("start", service)
+                    except Exception as exc:
+                        self.on_status(f"Не удалось запустить {service}: {exc}" if not self.en else f"Could not start {service}: {exc}")
+
+    def disable_reserved_storage(self):
+        if not is_admin():
+            QMessageBox.information(self, "Нужны права администратора" if not self.en else "Administrator required",
+                                    "Запустите программу от администратора." if not self.en else "Run the app as administrator.")
+            return
+        if not ask(self, "Зарезервированное хранилище" if not self.en else "Reserved storage",
+                   "Отключить зарезервированное хранилище Windows? Может потребоваться перезагрузка." if not self.en
+                   else "Disable Windows reserved storage? A restart may be required."):
+            return
+        try:
+            subprocess.Popen(
+                ["dism.exe", "/Online", "/Set-ReservedStorageState", "/State:Disabled"],
+                creationflags=subprocess.CREATE_NEW_CONSOLE
+            )
+            self.on_status("DISM запущен для отключения резервного хранилища." if not self.en else "DISM started to disable reserved storage.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Windows Update", str(exc))
+
+    def block_version(self):
+        if not is_admin():
+            QMessageBox.information(self, "Нужны права администратора" if not self.en else "Administrator required",
+                                    "Запустите программу от администратора." if not self.en else "Run the app as administrator.")
+            return
+        version = self.version_combo.currentText()
+        if not ask(self, "Закрепить версию Windows" if not self.en else "Pin Windows version",
+                   f"Ограничить обновления выпуском Windows {version}?" if not self.en
+                   else f"Limit feature updates to Windows {version}?"):
+            return
+        product = "Windows 10" if "10" in getattr(self.window(), "detected_os", "") else "Windows 11"
+        try:
+            reg_write(winreg.HKEY_LOCAL_MACHINE, self.POLICY, "ProductVersion", product, winreg.REG_SZ)
+            reg_write(winreg.HKEY_LOCAL_MACHINE, self.POLICY, "TargetReleaseVersionInfo", version, winreg.REG_SZ)
+            reg_write(winreg.HKEY_LOCAL_MACHINE, self.POLICY, "TargetReleaseVersion", 1, winreg.REG_DWORD)
+            self.on_status(f"Целевая версия Windows задана: {version}." if not self.en else f"Target Windows release set to {version}.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Windows Update", str(exc))
+
+    @staticmethod
+    def delete_policy_value(path, name):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
+                                winreg.KEY_SET_VALUE | REG_64) as key:
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+        except FileNotFoundError:
+            pass
+
+    def unblock_version(self):
+        if not is_admin():
+            QMessageBox.information(self, "Нужны права администратора" if not self.en else "Administrator required",
+                                    "Запустите программу от администратора." if not self.en else "Run the app as administrator.")
+            return
+        try:
+            for name in ("TargetReleaseVersion", "TargetReleaseVersionInfo", "ProductVersion"):
+                self.delete_policy_value(self.POLICY, name)
+            self.on_status("Ограничение целевой версии удалено." if not self.en else "Target release restriction removed.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Windows Update", str(exc))
+
+    def set_policy_toggle(self, key, switch, enabled):
+        if not is_admin():
+            switch.setCheckedInstant(not enabled)
+            self.update_switch_label(switch, not enabled)
+            return
+        labels = {
+            "disable_updates": ("Отключить автоматические обновления Windows? Это может оставить систему без исправлений безопасности.",
+                                "Disable automatic Windows updates? This may leave the system without security fixes."),
+            "disable_drivers": ("Запретить получать драйверы через Windows Update?", "Stop receiving drivers through Windows Update?"),
+            "limit_diagnostics": ("Установить минимальный уровень диагностических данных политикой Windows?", "Set the minimum Windows diagnostic data level by policy?"),
+        }
+        ru, en = labels[key]
+        if not ask(self, "Подтверждение" if not self.en else "Confirm", en if self.en else ru):
+            switch.setCheckedInstant(not enabled)
+            self.update_switch_label(switch, not enabled)
+            return
+        try:
+            if key == "disable_updates":
+                path, name = self.AU_POLICY, "NoAutoUpdate"
+            elif key == "disable_drivers":
+                path, name = self.POLICY, "ExcludeWUDriversInQualityUpdate"
+            else:
+                path, name = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry"
+            if key == "limit_diagnostics":
+                if enabled:
+                    reg_write(winreg.HKEY_LOCAL_MACHINE, path, name, 0, winreg.REG_DWORD)
+                else:
+                    self.delete_policy_value(path, name)
+            elif enabled:
+                reg_write(winreg.HKEY_LOCAL_MACHINE, path, name, 1, winreg.REG_DWORD)
+            else:
+                self.delete_policy_value(path, name)
+            self.on_status("Политика Windows Update обновлена." if not self.en else "Windows Update policy updated.")
+        except Exception as exc:
+            switch.setCheckedInstant(not enabled)
+            self.update_switch_label(switch, not enabled)
+            QMessageBox.warning(self, "Windows Update", str(exc))
+
+    def refresh_states(self):
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        self.update_switch.setCheckedInstant(reg_read(hklm, self.AU_POLICY, "NoAutoUpdate", 0) == 1)
+        self.driver_switch.setCheckedInstant(reg_read(hklm, self.POLICY, "ExcludeWUDriversInQualityUpdate", 0) == 1)
+        self.diagnostic_switch.setCheckedInstant(reg_read(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 1) == 0)
+        for switch in (self.update_switch, self.driver_switch, self.diagnostic_switch):
+            self.update_switch_label(switch, switch.isChecked())
+        if not is_admin():
+            for switch in (self.update_switch, self.driver_switch, self.diagnostic_switch):
+                switch.setEnabled(False)
+
+
 class TweakCard(QFrame):
     def __init__(
         self,
@@ -4681,6 +5002,7 @@ class WindowsTweakerWindow(QMainWindow):
             "Приватность",
             "Безопасность",
             "Игры и скорость",
+            "Центр обновления",
         ]
         for cat in categories:
             self.sidebar.addItem(QListWidgetItem(cat))
@@ -4727,6 +5049,8 @@ class WindowsTweakerWindow(QMainWindow):
         self.selection_card = SelectionColorCard(on_status=self._set_status)
         self.wallpaper_card = WallpaperCard(on_status=self._set_status)
         self.cursor_card = CursorManagerCard(on_status=self._set_status)
+        self.update_page = WindowsUpdatePage(on_status=self._set_status)
+        self.cards_layout.addWidget(self.update_page)
 
         self.keyboard_card = KeyboardLayoutsCard(on_status=self._set_status)
         self.region_card = SystemRegionCard(on_status=self._set_status)
@@ -4822,6 +5146,8 @@ class WindowsTweakerWindow(QMainWindow):
         self._apply_mode_and_filters()
         if category == "Безопасность":
             self.refresh_tamper_async()
+        elif category == "Центр обновления":
+            self.update_page.refresh_states()
         elif category == "Язык и регион":
             self.keyboard_card.refresh_async()
             self.region_card.refresh_from_registry()
@@ -4875,6 +5201,14 @@ class WindowsTweakerWindow(QMainWindow):
                 card.set_os_locked(True, "Windows 10")
             else:
                 card.set_os_locked(False)
+
+        update_query = not query or any(term in query for term in (
+            "update", "обнов", "windows update", "драйвер", "кэш", "кеш", "верси"
+        ))
+        show_update = self.current_category == "Центр обновления" and update_query
+        self.update_page.setVisible(show_update)
+        if show_update:
+            visible_count += 1
 
         self.count_label.setText(f"Показано: {visible_count}")
 
@@ -5035,6 +5369,14 @@ class WindowsTweakerWindow(QMainWindow):
         self.status_label.setText("Проводник и меню «Пуск» перезапущены.")
 
     def closeEvent(self, event) -> None:
+        paused = getattr(getattr(self, "update_page", None), "_paused_services", None)
+        if paused:
+            for service in paused:
+                try:
+                    self.update_page._service_action("start", service)
+                except Exception:
+                    pass
+            self.update_page._paused_services = None
         for worker in list(self.active_workers.values()):
             worker.wait(1500)
         self.keyboard_card.wait_worker()
@@ -5221,6 +5563,9 @@ def patch(app_module) -> None:
         self.sidebar.setIconSize(QSize(20, 20))
         for i in range(min(self.sidebar.count(), len(SYSTEM_ICONS))):
             self.sidebar.item(i).setIcon(_system_icon(i))
+        if self.sidebar.count() > 8:
+            self.sidebar.item(8).setIcon(app_module._icon("\uE895"))
+            self.sidebar.item(8).setToolTip("Windows Update")
         _add_glass(self, root, app_module.read_current_wallpaper()[0])
         install(self, app_module)
 
@@ -5263,7 +5608,6 @@ from PyQt5.QtWidgets import (QAbstractButton, QAction, QCheckBox, QComboBox, QDi
                              QWidget)
 
 
-ACTIVATE_COMMAND = r"""Get-ChildItem -Path C:\ -Filter "CustomWindows.*" -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.py', '.exe' } | Select-Object -First 1 | ForEach-Object { $cmd = Join-Path $_.DirectoryName 'Windows.cmd'; if (Test-Path $cmd) { Start-Process -FilePath $cmd -WorkingDirectory $_.DirectoryName } }"""
 
 
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", "."), "CustomWindows")
@@ -5434,12 +5778,43 @@ def guard(window, app, card):
     """Подтверждение для опасных переключателей и подсказка для старых сборок."""
     original = card.on_toggle
 
+    def confirm_defender_policy():
+        en = window.config.get("lang") == "en"
+        box = QMessageBox(window)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Defender protection warning" if en else "Предупреждение Windows Defender")
+        box.setText(
+            "This reversible switch writes Defender policy values; it does not remove Windows components. "
+            "Protection will be reduced, and a restart may be needed. Windows can ignore these legacy "
+            "policies, especially while Tamper Protection is on. Turn the switch off to remove the "
+            "policy values again. Continue?"
+            if en else
+            "Этот обратимый переключатель записывает политики Defender, но не удаляет компоненты Windows. "
+            "Защита будет снижена, может потребоваться перезагрузка. Windows может игнорировать эти "
+            "устаревшие политики, особенно если включена «Защита от подделки». Переключите тумблер "
+            "обратно, чтобы удалить записанные значения политик. Продолжить?"
+        )
+        continue_button = box.addButton("Continue" if en else "Продолжить", QMessageBox.AcceptRole)
+        cancel_button = box.addButton("Cancel" if en else "Отмена", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel_button)
+        box.exec_()
+        return box.clickedButton() is continue_button
+
     def toggle(tweak, enabled, widget):
-        if enabled and tweak.category == "Безопасность" and not ask(
+        if enabled and tweak.id == "defender_disable_policy":
+            confirmed = confirm_defender_policy()
+        elif enabled and tweak.category == "Безопасность":
+            confirmed = ask(
                 window, "Снижение защиты",
-                f"«{tweak.title}»\n\nКомпьютер станет менее защищён. Продолжить?"):
+                f"«{tweak.title}»\n\nКомпьютер станет менее защищён. Продолжить?"
+            )
+        else:
+            confirmed = True
+
+        if not confirmed:
             widget.switch.setCheckedInstant(False)
             return
+
         original(tweak, enabled, widget)
         if enabled and tweak.id == "minimal_start_win10" and sys.getwindowsversion().build < 17083:
             if ask(window, "Старая сборка", "На этой сборке «Недавно добавленные» не "
@@ -5453,7 +5828,7 @@ CONFIG = os.path.join(DATA, "settings.json")
 DEFAULTS = {"glass": True, "tint": 165, "opacity": 100, "lang": "ru",
             "confirm_power": True, "remember": False, "last": 0, "updates": True}
 TABS_EN = ["All settings", "Power & system", "Customization", "Language & region",
-           "File Explorer", "Privacy", "Security", "Games & speed", "Settings"]
+           "File Explorer", "Privacy", "Security", "Games & speed", "Windows Update", "Settings"]
 MENU_EN = dict(zip(
     "Питание|Завершить работу|Перезагрузить|Перезагрузить в среду восстановления (WinRE)|Перезагрузить в BIOS/UEFI|Экстренное завершение работы|Экстренная перезагрузка|Восстановление|Создать точку восстановления|Восстановление системы...|Вернуть переключатели как при первом запуске|Сохранить профиль...|Загрузить профиль...|Инструменты|Автозагрузка...|Очистить временные файлы...|Диспетчер задач|Диспетчер устройств|Службы|Параметры меню «Пуск»|Обновить|Перезапустить Проводник".split("|"),
     "Power|Shut down|Restart|Restart to recovery (WinRE)|Restart to BIOS/UEFI|Force shutdown|Force restart|Recovery|Create restore point|System Restore...|Restore switches to first launch|Save profile...|Load profile...|Tools|Startup apps...|Clean temporary files...|Task Manager|Device Manager|Services|Start menu settings|Refresh|Restart Explorer".split("|")))
@@ -5492,7 +5867,7 @@ disable_activity_history=Disable Activity History
 disable_copilot=Disable Windows Copilot
 defender_disable_rt=Disable Defender real-time protection
 defender_disable_cloud=Disable Defender cloud protection
-defender_disable_policy=Disable Defender antivirus (policy)
+defender_disable_policy=Disable Defender antivirus (reversible policy)
 disable_smartscreen=Disable SmartScreen
 disable_defender_notif=Disable Windows Security notifications
 game_mode=Game Mode
@@ -5546,7 +5921,7 @@ Stops collecting and syncing your activity history.
 Turns off the built-in Copilot and hides its button.
 Turns off real-time and behavior monitoring. Tamper Protection must be off.
 Stops cloud reporting and automatic sample submission.
-Writes the DisableAntiSpyware and DisableAntiVirus policies. Needs Tamper Protection off and a restart; newer builds may ignore it.
+Reversibly writes Defender policy values; it does not remove Windows components. Tamper Protection must be off and a restart may be needed. Newer Windows builds may ignore these legacy policies.
 Removes the warning shown when running downloaded programs.
 Hides Security Center alerts about disabled protection.
 Optimizes resource use while games are running.
@@ -5624,8 +5999,8 @@ PARTS_EN = [line.split("~", 1) for line in """Защита от подделки
 Права: Обычный пользователь~Rights: Standard user
 Авто (~Auto (
 Сейчас: ~Current: 
- • формат: ~ • format: 
- • сейчас: ~ • current: 
+- формат: ~ • format: 
+- сейчас: ~ • current: 
 Установлено: ~Installed: 
 Добавленная • файлов: ~Added • files: 
 Системная • файлов: ~System • files: 
@@ -5682,7 +6057,7 @@ def translate(window):
             lambda parent, title, text, *rest, f=show: f(parent, english(title), english(text), *rest)))
 
 
-VERSION = "1.0"
+VERSION = "1.1"
 REPO = "WInCommada/CustomWindows"
 RELEASES = f"https://github.com/{REPO}/releases"
 
@@ -5913,7 +6288,7 @@ def fill_panel(window, card, layout):
         bar = QSlider(Qt.Horizontal)
         bar.setRange(option[5], option[6])
         bar.setValue(int(value) if str(value).isdigit() else int(default))
-        bar.setTracking(False)  # запись только после отпускания
+        bar.setTracking(False)
 
         def show(v, lab=label, text=title):
             lab.setText(f"{text}: {v}")
@@ -6003,19 +6378,47 @@ def tr_gpupdate(window):
 def activate_windows(window):
     en = window.config["lang"] == "en"
     title = "Activate Windows" if en else "Активировать Windows"
-    text = (f"This opens PowerShell and runs:\n{ACTIVATE_COMMAND}\n\nContinue?" if en else
-            f"Откроется PowerShell и выполнится команда:\n{ACTIVATE_COMMAND}\n\nПродолжить?")
+
+    if getattr(sys, "frozen", False):
+        app_dir = os.path.dirname(sys.executable)
+    else:
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+
+    cmd_path = os.path.join(app_dir, "Windows.cmd")
+    if not os.path.isfile(cmd_path):
+        QMessageBox.warning(
+            window, title,
+            "Windows.cmd not found in the program folder." if en
+            else "Файл Windows.cmd не найден в папке с программой."
+        )
+        return
+
+    text = "Activate Windows?" if en else "Активировать Windows?"
     if not ask(window, title, text):
         return
+
     try:
-        subprocess.Popen(["powershell", "-NoExit", "-Command", ACTIVATE_COMMAND])
+        subprocess.Popen(
+            ["cmd.exe", "/c", "call Windows.cmd"],
+            cwd=app_dir,
+            creationflags=subprocess.CREATE_NEW_CONSOLE
+        )
+        window._set_status(
+            "Windows.cmd запущен. Следуйте инструкциям в окне консоли."
+            if not en else "Windows.cmd is running. Follow the console prompts."
+        )
     except Exception as exc:
+        window._set_status(
+            f"Не удалось запустить Windows.cmd: {exc}" if not en
+            else f"Could not start Windows.cmd: {exc}"
+        )
         QMessageBox.warning(window, title, str(exc))
 
 
 def install(window, app):
     window.config = load_config()
     window.app_module = app
+    window.update_page.set_language(window.config["lang"] == "en")
     for card in window.cards:
         guard(window, app, card)
     if not os.path.exists(ORIGINAL):
