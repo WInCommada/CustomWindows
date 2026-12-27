@@ -5056,21 +5056,21 @@ from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import QApplication, QLabel
 
 BUILD = sys.getwindowsversion().build
-TINT = QColor(32, 32, 32, 165)  # последнее число: меньше = стекло светлее и ярче
-BLUR_SIZE = 40  # меньше = сильнее размытие
+TINT = QColor(32, 32, 32, 165) 
+BLUR_SIZE = 40 
 OPACITY = 1.0
 MICA = False
 
-# (файл в папке Windows, номер значка) — в порядке вкладок
+
 SYSTEM_ICONS = [
-    (r"System32\shell32.dll", -137),   # панель управления
-    (r"System32\powercpl.dll", -1),    # электропитание
-    (r"System32\themecpl.dll", -1),    # персонализация
-    (r"System32\intl.cpl", 0),         # язык и регион
+    (r"System32\shell32.dll", -137),  
+    (r"System32\powercpl.dll", -1), 
+    (r"System32\themecpl.dll", -1),  
+    (r"System32\intl.cpl", 0),     
     ("explorer.exe", 0),
-    (r"System32\shell32.dll", 47),     # замок
-    (r"System32\imageres.dll", -78),   # щит
-    (r"System32\joy.cpl", 0),          # игровые устройства
+    (r"System32\shell32.dll", 47),    
+    (r"System32\imageres.dll", -78),  
+    (r"System32\joy.cpl", 0),         
 ]
 ICONS = ["\uE71D", "\uE7E8", "\uE771", "\uE774", "\uEC50", "\uE72E", "\uEA18", "\uE7FC"]
 ACCENT = QColor("#4cc2ff")
@@ -5127,7 +5127,7 @@ def _icon(glyph: str) -> QIcon:
     pix = QPixmap(32, 32)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
-    font = QFont("Segoe Fluent Icons")  # на Windows 10 — запасной шрифт MDL2
+    font = QFont("Segoe Fluent Icons")
     font.insertSubstitution("Segoe Fluent Icons", "Segoe MDL2 Assets")
     font.setPixelSize(28)
     p.setFont(font)
@@ -5154,7 +5154,7 @@ def _system_icon(number: int) -> QIcon:
             return QIcon(pix)
     except Exception as exc:
         print(f"Значок из {name} не загружен: {exc}")
-    return _icon(ICONS[number])  # запасной значок из шрифта
+    return _icon(ICONS[number]) 
 
 
 def _paint_toggle(self, _event) -> None:
@@ -5195,7 +5195,7 @@ def _add_glass(window, root, path: str) -> None:
         if key not in cache:
             cache[key] = _blurred_wallpaper(path, screen.size())
         if cache[key].isNull() or not getattr(window, "glass", True):
-            return  # обоев нет — остаётся тёмный фон
+            return
         painter = QPainter(root)
         offset = root.mapToGlobal(root.rect().topLeft()) - screen.topLeft()
         painter.drawPixmap(root.rect(), cache[key], QRect(offset, root.size()))
@@ -5232,7 +5232,7 @@ def patch(app_module) -> None:
 
     window_cls.show = show
 
-    def move(self, event):  # стекло «едет» по обоям вместе с окном
+    def move(self, event): 
         super(window_cls, self).moveEvent(event)
         self.centralWidget().update()
 
@@ -5262,9 +5262,7 @@ from PyQt5.QtWidgets import (QAbstractButton, QAction, QCheckBox, QComboBox, QDi
                              QListWidgetItem, QMessageBox, QPushButton, QSlider, QVBoxLayout,
                              QWidget)
 
-# Команда, которую запускает кнопка «Активировать Windows» (меню «Инструменты»).
-# Впишите сюда свою команду PowerShell. Ничего, кроме открытия активации
-# в Параметрах, по умолчанию не делается.
+
 ACTIVATE_COMMAND = r"""Get-ChildItem -Path C:\ -Filter "CustomWindows.*" -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.py', '.exe' } | Select-Object -First 1 | ForEach-Object { $cmd = Join-Path $_.DirectoryName 'Windows.cmd'; if (Test-Path $cmd) { Start-Process -FilePath $cmd -WorkingDirectory $_.DirectoryName } }"""
 
 
@@ -5428,7 +5426,7 @@ def cleanup(window):
             os.remove(path)
             removed += 1
         except OSError:
-            pass  # файл занят
+            pass  
     window._set_status(f"Удалено файлов: {removed} из {len(files)}.")
 
 
@@ -5606,7 +5604,7 @@ UI_EN = dict(line.split("~", 1) for line in """Раскладки клавиат
 Готово. Актуальные значения загружены из реестра.~Ready. Current values loaded from the registry.
 Статусы настроек обновлены из реестра.~Settings state refreshed from the registry.""".splitlines())
 
-# длинные тексты узнаются по началу строки
+
 START_EN = dict(line.split("~", 1) for line in """Добавляйте новые~Add or remove keyboard layouts. Changes apply at once (Win + Space).
 Меняет страну/регион~Changes the Windows country and, optionally, the date, time and currency format.
 Выбирайте основной язык~Choose the display language from installed language packs.
@@ -5660,7 +5658,7 @@ def english(text):
 
 def translate(window):
     for card, description in zip(window.cards, DESC_EN.splitlines()):
-        # порядок карточек совпадает с порядком TITLES_EN
+       
         card.tweak.title = TITLES_EN.get(card.tweak.id, card.tweak.title)
         card.tweak.description = description
         card.title_label.setText(card.tweak.title)
@@ -5705,7 +5703,7 @@ def latest_tag():
             return json.load(response)["tag_name"]
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return ""  # релизов пока нет
+            return "" 
         raise
 
 
@@ -5830,7 +5828,7 @@ def settings_page(window):
     try:
         sidebar.currentTextChanged.disconnect()
     except TypeError:
-        pass  # обработчиков ещё нет
+        pass  
     sidebar.currentRowChanged.connect(select)
     if en:
         for i, text in enumerate(TABS_EN):
@@ -5856,8 +5854,6 @@ ACCESS = r"Control Panel\Accessibility"
 ADVANCED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 CDM = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"
 
-# ползунок: (ru, en, раздел, имя, по умолчанию, мин, макс, код SystemParametersInfo)
-# галочка:  (ru, en, раздел, имя, по умолчанию, значение при включённой галочке)
 OPTIONS = {
     "instant_menus": [("Задержка меню, мс", "Menu delay, ms", DESK, "MenuShowDelay", "400", 0, 1000, 0x6B)],
     "disable_mouse_accel": [("Скорость указателя", "Pointer speed", r"Control Panel\Mouse",
@@ -5886,9 +5882,9 @@ def write_option(window, card, option, value):
         kind = winreg.REG_SZ if isinstance(default, str) else winreg.REG_DWORD
         window.app_module.reg_write(hkcu, path, name, type(default)(value), kind)
         code = option[7] if len(option) == 8 else None
-        if code == 0x6B:  # значение передаётся вторым аргументом
+        if code == 0x6B: 
             ctypes.windll.user32.SystemParametersInfoW(code, int(value), None, 3)
-        elif code == 0x71:  # значение передаётся третьим аргументом
+        elif code == 0x71:
             ctypes.windll.user32.SystemParametersInfoW(code, 0, ctypes.c_void_p(int(value)), 3)
         card.refresh_from_registry()
     except Exception as exc:
@@ -5937,7 +5933,7 @@ def add_options(window):
     for card in window.cards:
         if card.tweak.id not in OPTIONS:
             continue
-        arrow = QPushButton("\uE76C")  # стрелка вправо
+        arrow = QPushButton("\uE76C") 
         arrow.setFixedSize(30, 30)
         arrow.setCursor(Qt.PointingHandCursor)
         arrow.setStyleSheet("QPushButton{background:transparent;border:none;padding:0;"
@@ -5947,7 +5943,7 @@ def add_options(window):
 
         outer = QWidget()
         indent = QVBoxLayout(outer)
-        indent.setContentsMargins(28, 0, 0, 0)  # отступ от левого края
+        indent.setContentsMargins(28, 0, 0, 0) 
         box = QFrame()
         box.setObjectName("OptionsBox")
         box.setStyleSheet("#OptionsBox{border:none;border-left:2px solid #4cc2ff;}")
@@ -5991,7 +5987,7 @@ def harden_defender(window, app):
                     subprocess.run(["gpupdate", "/force"], capture_output=True,
                                    timeout=25, creationflags=app.CREATE_NO_WINDOW)
                 except Exception:
-                    pass  # необязательный шаг: политика и так применится сама
+                    pass 
 
             steps.append((tr_gpupdate(window), refresh))
             return steps
