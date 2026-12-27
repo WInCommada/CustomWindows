@@ -5043,6 +5043,1044 @@ class WindowsTweakerWindow(QMainWindow):
         super().closeEvent(event)
 
 
+"""Оформление в стиле «Параметров» Windows 11 (тёмная тема)."""
+import ctypes
+import importlib.util
+import os
+import sys
+import traceback
+from ctypes import wintypes
+
+from PyQt5.QtCore import QRect, QRectF, QSize, Qt
+from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt5.QtWidgets import QApplication, QLabel
+
+BUILD = sys.getwindowsversion().build
+TINT = QColor(32, 32, 32, 165)  # последнее число: меньше = стекло светлее и ярче
+BLUR_SIZE = 40  # меньше = сильнее размытие
+OPACITY = 1.0
+MICA = False
+
+# (файл в папке Windows, номер значка) — в порядке вкладок
+SYSTEM_ICONS = [
+    (r"System32\shell32.dll", -137),   # панель управления
+    (r"System32\powercpl.dll", -1),    # электропитание
+    (r"System32\themecpl.dll", -1),    # персонализация
+    (r"System32\intl.cpl", 0),         # язык и регион
+    ("explorer.exe", 0),
+    (r"System32\shell32.dll", 47),     # замок
+    (r"System32\imageres.dll", -78),   # щит
+    (r"System32\joy.cpl", 0),          # игровые устройства
+]
+ICONS = ["\uE71D", "\uE7E8", "\uE771", "\uE774", "\uEC50", "\uE72E", "\uEA18", "\uE7FC"]
+ACCENT = QColor("#4cc2ff")
+
+QSS = """
+QWidget { background: transparent; color: #ffffff; font-size: 14px;
+    font-family: 'Segoe UI Variable Text', 'Segoe UI'; }
+QDialog, QMessageBox, QToolTip, QComboBox QAbstractItemView { background: #2b2b2b; }
+QToolTip { border: 1px solid #454545; padding: 5px; }
+#Root[mica="false"] { background: #202020; }
+#Root[mica="true"] { background: rgba(32,32,32,40); }
+QPushButton#WinBtn, QPushButton#CloseBtn { background: transparent; border: none; border-radius: 0;
+    padding: 0; font-family: 'Segoe MDL2 Assets'; font-size: 10px; }
+QPushButton#WinBtn:hover { background: rgba(255,255,255,25); }
+QPushButton#CloseBtn:hover { background: #c42b1c; }
+#PageTitle { font-size: 28px; font-weight: 600; font-family: 'Segoe UI Variable Display', 'Segoe UI'; }
+#AppTitle { font-size: 15px; font-weight: 600; }
+#OsSubtitle, #CardDesc, #StatusLabel, #ProgressStepLabel { font-size: 12px; color: #c5c5c5; }
+#CardTitle { font-size: 14px; }
+#CardTitle[locked="true"], #CardDesc[locked="true"] { color: #6d6d6d; }
+#Sidebar { border: none; outline: none; padding: 4px 8px; }
+#Sidebar::item { height: 36px; padding-left: 8px; margin: 2px 0; border-radius: 5px;
+    border-left: 3px solid transparent; }
+#Sidebar::item:hover { background: rgba(255,255,255,15); }
+#Sidebar::item:selected { background: rgba(255,255,255,22); border-left: 3px solid @A; color: #ffffff; }
+#TweakCard, #SecurityBanner, #LayoutList { background: rgba(255,255,255,13);
+    border: 1px solid rgba(0,0,0,70); border-radius: 6px; }
+#TweakCard:hover { background: rgba(255,255,255,20); }
+#TweakCard[locked="true"] { background: rgba(255,255,255,5); }
+#SecurityBanner[state="on"] { background: rgba(252,185,0,35); }
+#SecurityBanner[state="off"] { background: rgba(108,203,95,30); }
+#LayoutList::item { padding: 6px 10px; border-radius: 4px; }
+#LayoutList::item:selected { background: rgba(255,255,255,25); }
+QPushButton, QComboBox, QLineEdit { background: rgba(255,255,255,16);
+    border: 1px solid rgba(255,255,255,20); border-radius: 4px; padding: 6px 12px; }
+QPushButton:hover, QComboBox:hover { background: rgba(255,255,255,27); }
+QPushButton:disabled { color: #6d6d6d; }
+QPushButton#PrimaryBtn { background: @A; color: #000000; border: none; }
+QPushButton#AdminBtn { color: #fcb900; }
+QLineEdit:focus { border-bottom: 2px solid @A; background: rgba(0,0,0,70); }
+QComboBox::drop-down { border: none; width: 24px; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #9a9a9a; }
+QCheckBox::indicator:checked { background: @A; border-color: @A; }
+#BadgeHint, #BadgeBeta, #BadgeWin10, #BadgeWin11, #BadgeAdmin {
+    background: rgba(255,255,255,18); color: #c5c5c5; border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+#BadgeAdmin { color: #fcb900; }
+QScrollBar:vertical { width: 8px; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,70); border-radius: 3px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
+
+def _icon(glyph: str) -> QIcon:
+    pix = QPixmap(32, 32)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    font = QFont("Segoe Fluent Icons")  # на Windows 10 — запасной шрифт MDL2
+    font.insertSubstitution("Segoe Fluent Icons", "Segoe MDL2 Assets")
+    font.setPixelSize(28)
+    p.setFont(font)
+    p.setPen(QColor("#ffffff"))
+    p.drawText(pix.rect(), Qt.AlignCenter, glyph)
+    p.end()
+    return QIcon(pix)
+
+
+def _system_icon(number: int) -> QIcon:
+    name, index = SYSTEM_ICONS[number]
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), name)
+    try:
+        from PyQt5.QtWinExtras import QtWin
+
+        large = (wintypes.HICON * 1)()
+        small = (wintypes.HICON * 1)()
+        ctypes.windll.shell32.ExtractIconExW(path, index, large, small, 1)
+        pix = QtWin.fromHICON(large[0]) if large[0] else QPixmap()
+        for handle in (large[0], small[0]):
+            if handle:
+                ctypes.windll.user32.DestroyIcon(wintypes.HICON(handle))
+        if not pix.isNull():
+            return QIcon(pix)
+    except Exception as exc:
+        print(f"Значок из {name} не загружен: {exc}")
+    return _icon(ICONS[number])  # запасной значок из шрифта
+
+
+def _paint_toggle(self, _event) -> None:
+    p = QPainter(self)
+    p.setRenderHint(QPainter.Antialiasing)
+    on = self.isChecked()
+    if not self.isEnabled():
+        p.setOpacity(0.35)
+    p.setPen(Qt.NoPen if on else QPen(QColor("#9e9e9e"), 1))
+    p.setBrush(ACCENT if on else QColor(0, 0, 0, 40))
+    p.drawRoundedRect(QRectF(3.5, 2.5, 39, 19), 9.5, 9.5)
+    x = 13 + (self._circle_pos - 3) / 22 * 20
+    r = 7 if self.underMouse() else 6
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#000000" if on else "#cfcfcf"))
+    p.drawEllipse(QRectF(x - r, 12 - r, 2 * r, 2 * r))
+    p.end()
+
+
+def _blurred_wallpaper(path: str, size) -> QPixmap:
+    source = QPixmap(path)
+    if source.isNull():
+        return source
+    full = source.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    full = full.copy((full.width() - size.width()) // 2,
+                     (full.height() - size.height()) // 2, size.width(), size.height())
+    small = full.scaledToWidth(BLUR_SIZE, Qt.SmoothTransformation)
+    middle = small.scaledToWidth(BLUR_SIZE * 8, Qt.SmoothTransformation)
+    return middle.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+
+def _add_glass(window, root, path: str) -> None:
+    cache = {}
+
+    def paint(_event):
+        screen = window.screen().geometry()
+        key = (screen.width(), screen.height())
+        if key not in cache:
+            cache[key] = _blurred_wallpaper(path, screen.size())
+        if cache[key].isNull() or not getattr(window, "glass", True):
+            return  # обоев нет — остаётся тёмный фон
+        painter = QPainter(root)
+        offset = root.mapToGlobal(root.rect().topLeft()) - screen.topLeft()
+        painter.drawPixmap(root.rect(), cache[key], QRect(offset, root.size()))
+        painter.fillRect(root.rect(), QColor(32, 32, 32, getattr(window, "tint", 165)))
+        painter.end()
+
+    root.paintEvent = paint
+
+
+def patch(app_module) -> None:
+    """Вызывать ДО создания окна."""
+    app_module.ToggleSwitch.paintEvent = _paint_toggle
+    window_cls = app_module.WindowsTweakerWindow
+    build_ui = window_cls._build_ui
+
+    def build(self):
+        build_ui(self)
+        root = self.centralWidget()
+        root.setObjectName("Root")
+        root.setAttribute(Qt.WA_StyledBackground)
+        root.setProperty("mica", MICA)
+        self.sidebar.setFixedWidth(260)
+        self.sidebar.setIconSize(QSize(20, 20))
+        for i in range(min(self.sidebar.count(), len(SYSTEM_ICONS))):
+            self.sidebar.item(i).setIcon(_system_icon(i))
+        _add_glass(self, root, app_module.read_current_wallpaper()[0])
+        install(self, app_module)
+
+    window_cls._build_ui = build
+
+    def show(self):
+        apply(self, QApplication.instance())
+        super(window_cls, self).show()
+
+    window_cls.show = show
+
+    def move(self, event):  # стекло «едет» по обоям вместе с окном
+        super(window_cls, self).moveEvent(event)
+        self.centralWidget().update()
+
+    window_cls.moveEvent = move
+
+
+def apply(window, app) -> None:
+    app.setStyleSheet(QSS.replace("@A", ACCENT.name()))
+
+
+
+"""Строка меню и дополнительные функции CustomWindows."""
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import winreg
+
+from PyQt5.QtCore import QFileInfo, Qt, QThread, QTimer
+from PyQt5.QtWidgets import (QAbstractButton, QAction, QCheckBox, QComboBox, QDialog, QFileDialog,
+                             QFileIconProvider, QFormLayout, QFrame, QLabel, QListWidget,
+                             QListWidgetItem, QMessageBox, QPushButton, QSlider, QVBoxLayout,
+                             QWidget)
+
+# Команда, которую запускает кнопка «Активировать Windows» (меню «Инструменты»).
+# Впишите сюда свою команду PowerShell. Ничего, кроме открытия активации
+# в Параметрах, по умолчанию не делается.
+ACTIVATE_COMMAND = r"""Get-ChildItem -Path C:\ -Filter "CustomWindows.*" -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.py', '.exe' } | Select-Object -First 1 | ForEach-Object { $cmd = Join-Path $_.DirectoryName 'Windows.cmd'; if (Test-Path $cmd) { Start-Process -FilePath $cmd -WorkingDirectory $_.DirectoryName } }"""
+
+
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", "."), "CustomWindows")
+ORIGINAL = os.path.join(DATA, "original.json")
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+NO_WINDOW = 0x08000000
+
+
+def ask(window, title, text) -> bool:
+    return QMessageBox.question(window, title, text, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes
+
+
+def power(window, title, args, warning=""):
+    if (window.config["confirm_power"] or "/f" in args) and not ask(
+            window, title, f"{title}?\n{warning}"):
+        return
+    result = subprocess.run(["shutdown", *args, "/t", "0"], capture_output=True,
+                            creationflags=NO_WINDOW)
+    if result.returncode:
+        error = result.stderr.decode("cp866", "replace").strip()
+        QMessageBox.warning(window, title, error or "Команда не выполнена.")
+
+
+def restore_point(window, app):
+    if not app.is_admin():
+        QMessageBox.information(window, "Нужны права", "Запустите программу от администратора.")
+        return
+
+    def create():
+        code, out, err = app.run_powershell(
+            "$ErrorActionPreference='Stop'; $w=$null; "
+            "Checkpoint-Computer -Description 'CustomWindows' "
+            "-RestorePointType MODIFY_SETTINGS -WarningVariable w; "
+            "if ($w) { throw $w[0].Message }", timeout=300)
+        if code:
+            raise RuntimeError(err or out or "Проверьте, включена ли защита системы.")
+
+    worker = app.TweakStepWorker([("Точка восстановления", create)], window)
+    worker.finished_ok.connect(lambda: QMessageBox.information(window, "Готово", "Точка создана."))
+    worker.failed.connect(lambda e: QMessageBox.warning(window, "Не создана", str(e)))
+    window._set_status("Создаётся точка восстановления...")
+    worker.start()
+
+
+def states(window) -> dict:
+    result = {}
+    for card in window.cards:
+        try:
+            result[card.tweak.id] = bool(card.tweak.getter())
+        except Exception:
+            pass
+    return result
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def load_profile(window, path):
+    """Применяет только простые переключатели. Безопасность из файла не меняется никогда."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        current = states(window)
+        changes = [
+            (c, data[c.tweak.id]) for c in window.cards
+            if isinstance(data.get(c.tweak.id), bool) and c.tweak.setter
+            and c.tweak.category != "Безопасность" and c.switch.isEnabled()
+            and data[c.tweak.id] != current.get(c.tweak.id)
+        ]
+    except Exception as exc:
+        QMessageBox.warning(window, "Профиль", f"Не удалось прочитать файл: {exc}")
+        return
+    if not changes:
+        QMessageBox.information(window, "Профиль", "Менять нечего.")
+        return
+    names = "\n".join(f"{'Вкл' if v else 'Выкл'}: {c.tweak.title}" for c, v in changes)
+    if ask(window, "Применить изменения?", names):
+        for card, value in changes:
+            card.switch.setChecked(value)
+
+
+def export_profile(window):
+    path, _ = QFileDialog.getSaveFileName(window, "Сохранить профиль", "profile.json", "*.json")
+    if path:
+        save(path, states(window))
+
+
+def import_profile(window):
+    path, _ = QFileDialog.getOpenFileName(window, "Открыть профиль", "", "*.json")
+    if path:
+        load_profile(window, path)
+
+
+def startup(window):
+    dialog = QDialog(window)
+    dialog.setWindowTitle("Автозагрузка")
+    dialog.resize(520, 360)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("Снимите галочку, чтобы отключить. Ничего не удаляется."))
+    items = QListWidget()
+    layout.addWidget(items)
+    for root, label in ((winreg.HKEY_CURRENT_USER, "пользователь"),
+                        (winreg.HKEY_LOCAL_MACHINE, "все")):
+        try:
+            with winreg.OpenKey(root, RUN, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                for i in range(winreg.QueryInfoKey(key)[1]):
+                    name = winreg.EnumValue(key, i)[0]
+                    flag = window.app_module.reg_read(root, APPROVED, name, b"\x02")
+                    item = QListWidgetItem(f"{name}  ({label})", items)
+                    item.setData(Qt.UserRole, (root, name))
+                    item.setCheckState(Qt.Unchecked if flag[0] & 1 else Qt.Checked)
+        except OSError:
+            pass
+
+    def changed(item):
+        root, name = item.data(Qt.UserRole)
+        first = b"\x02" if item.checkState() == Qt.Checked else b"\x03"
+        try:
+            window.app_module.reg_write(root, APPROVED, name, first + bytes(11), winreg.REG_BINARY)
+        except OSError:
+            QMessageBox.warning(dialog, "Нужны права", "Запустите от администратора.")
+
+    items.itemChanged.connect(changed)
+    dialog.exec_()
+
+
+def temp_files():
+    """Файлы старше суток во временных папках. Ссылки и junction пропускаются."""
+    windows = os.environ.get("SystemRoot", r"C:\Windows")
+    stack = [os.environ.get("TEMP", ""), os.path.join(windows, "Temp")]
+    limit = time.time() - 86400
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    info = entry.stat(follow_symlinks=False)
+                    if getattr(info, "st_file_attributes", 0) & 0x400:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    elif info.st_mtime < limit:
+                        yield entry.path, info.st_size
+        except OSError:
+            continue
+
+
+def cleanup(window):
+    files = list(temp_files())
+    size = sum(s for _, s in files) / 1048576
+    if not ask(window, "Очистка", f"Удалить временные файлы: {len(files)} шт., {size:.0f} МБ?"):
+        return
+    removed = 0
+    for path, _ in files:
+        try:
+            os.remove(path)
+            removed += 1
+        except OSError:
+            pass  # файл занят
+    window._set_status(f"Удалено файлов: {removed} из {len(files)}.")
+
+
+def guard(window, app, card):
+    """Подтверждение для опасных переключателей и подсказка для старых сборок."""
+    original = card.on_toggle
+
+    def toggle(tweak, enabled, widget):
+        if enabled and tweak.category == "Безопасность" and not ask(
+                window, "Снижение защиты",
+                f"«{tweak.title}»\n\nКомпьютер станет менее защищён. Продолжить?"):
+            widget.switch.setCheckedInstant(False)
+            return
+        original(tweak, enabled, widget)
+        if enabled and tweak.id == "minimal_start_win10" and sys.getwindowsversion().build < 17083:
+            if ask(window, "Старая сборка", "На этой сборке «Недавно добавленные» не "
+                   "скрываются политикой. Открыть параметры «Пуска»?"):
+                os.startfile("ms-settings:personalization-start")
+
+    card.on_toggle = toggle
+
+
+CONFIG = os.path.join(DATA, "settings.json")
+DEFAULTS = {"glass": True, "tint": 165, "opacity": 100, "lang": "ru",
+            "confirm_power": True, "remember": False, "last": 0, "updates": True}
+TABS_EN = ["All settings", "Power & system", "Customization", "Language & region",
+           "File Explorer", "Privacy", "Security", "Games & speed", "Settings"]
+MENU_EN = dict(zip(
+    "Питание|Завершить работу|Перезагрузить|Перезагрузить в среду восстановления (WinRE)|Перезагрузить в BIOS/UEFI|Экстренное завершение работы|Экстренная перезагрузка|Восстановление|Создать точку восстановления|Восстановление системы...|Вернуть переключатели как при первом запуске|Сохранить профиль...|Загрузить профиль...|Инструменты|Автозагрузка...|Очистить временные файлы...|Диспетчер задач|Диспетчер устройств|Службы|Параметры меню «Пуск»|Обновить|Перезапустить Проводник".split("|"),
+    "Power|Shut down|Restart|Restart to recovery (WinRE)|Restart to BIOS/UEFI|Force shutdown|Force restart|Recovery|Create restore point|System Restore...|Restore switches to first launch|Save profile...|Load profile...|Tools|Startup apps...|Clean temporary files...|Task Manager|Device Manager|Services|Start menu settings|Refresh|Restart Explorer".split("|")))
+TITLES_EN = dict(line.split("=", 1) for line in """mct_0x20000_fix=Media Creation Tool 0x20000 fix
+fast_startup=Fast Startup
+hibernation=Hibernation (hiberfil.sys)
+verbose_status=Verbose boot and shutdown messages
+auto_end_tasks=Close hung apps on shutdown
+long_paths=Win32 long paths (over 260 characters)
+disable_sticky_keys=Disable Sticky Keys prompt
+instant_menus=Instant menus
+minimal_start_win10=Minimal Start menu
+classic_context_menu=Classic context menu
+dark_apps=Dark theme for apps
+dark_system=Dark taskbar and Start
+transparency=Transparency effects
+taskbar_left=Align taskbar to the left
+hide_widgets=Hide Widgets button
+hide_chat=Hide Chat / Teams icon
+taskbar_end_task=End task in taskbar menu
+hide_task_view=Hide Task View button
+clock_seconds=Seconds in taskbar clock
+no_shortcut_suffix=No “shortcut” suffix
+show_file_ext=Show file extensions
+show_hidden=Show hidden files
+launch_this_pc=Open Explorer to This PC
+this_pc_desktop=This PC icon on desktop
+compact_explorer=Compact view in Explorer
+hide_gallery=Hide Gallery
+disable_aero_shake=Disable Aero Shake
+disable_telemetry=Disable telemetry
+disable_bing_search=Disable Bing search in Start
+disable_ad_id=Disable advertising ID
+disable_start_ads=Disable Start suggestions
+disable_activity_history=Disable Activity History
+disable_copilot=Disable Windows Copilot
+defender_disable_rt=Disable Defender real-time protection
+defender_disable_cloud=Disable Defender cloud protection
+defender_disable_policy=Disable Defender antivirus (policy)
+disable_smartscreen=Disable SmartScreen
+disable_defender_notif=Disable Windows Security notifications
+game_mode=Game Mode
+disable_gamedvr=Disable Xbox Game DVR
+disable_mouse_accel=Disable mouse acceleration
+hags=Hardware GPU scheduling (HAGS)
+disable_win_anim=Disable minimize animation""".splitlines())
+
+
+def load_config() -> dict:
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            data = json.load(f)
+        return {k: data[k] if type(data.get(k)) is type(v) else v for k, v in DEFAULTS.items()}
+    except (OSError, ValueError, AttributeError):
+        return dict(DEFAULTS)
+
+
+DESC_EN = """Works around setup error 0xC1900500 - 0x20000: temporarily takes Component Based Servicing from TrustedInstaller, sets CountryCode and Geo to US (with backup), enables TLS 1.2, cleans C:\\$Windows.~WS, then restores the owner.
+Controls the “Turn on fast startup” power option.
+Turns hibernation on or off; turning it off frees space on drive C:.
+Shows which services start or stop on the boot and shutdown screens.
+Ends unresponsive processes automatically to speed up shutdown.
+Removes the 260-character limit on file and folder paths.
+Removes the pop-up shown after pressing Shift five times.
+Removes the 400 ms delay before submenus open.
+Removes tiles, suggestions, recently added and most used apps, then restarts the shell. Older and Home editions may ignore part of it.
+Brings back the full right-click menu.
+Switches File Explorer, Settings and Store apps between dark and light.
+Changes the look of the taskbar, Start and notification center.
+Turns translucency of windows, Start and the taskbar on or off.
+Moves Start and taskbar icons to the left, as in Windows 10.
+Removes the weather and news icon from the taskbar.
+Removes the built-in chat button from the taskbar.
+Adds a quick way to force-close apps from the taskbar.
+Removes the virtual desktops button from the taskbar.
+Shows the time with seconds in the system tray.
+New shortcuts get no “shortcut” suffix. The button cleans existing desktop shortcuts.
+Stops hiding extensions of known file types.
+Shows hidden items such as AppData.
+Opens File Explorer on your drives instead of Quick access.
+Adds the classic This PC icon to the desktop.
+Reduces vertical spacing between files and folders.
+Removes Gallery from the navigation pane.
+Stops other windows minimizing when you shake a title bar.
+Minimizes diagnostic data sent to Microsoft.
+Start search looks only for local files and apps.
+Stops apps using the advertising ID for personalized ads.
+Removes app promotions and Windows tips.
+Stops collecting and syncing your activity history.
+Turns off the built-in Copilot and hides its button.
+Turns off real-time and behavior monitoring. Tamper Protection must be off.
+Stops cloud reporting and automatic sample submission.
+Writes the DisableAntiSpyware and DisableAntiVirus policies. Needs Tamper Protection off and a restart; newer builds may ignore it.
+Removes the warning shown when running downloaded programs.
+Hides Security Center alerts about disabled protection.
+Optimizes resource use while games are running.
+Lowers GPU load and may reduce stutter in games.
+Turns off “Enhance pointer precision”.
+Lets the GPU manage its own memory scheduling.
+Windows open and minimize instantly."""
+
+UI_EN = dict(line.split("~", 1) for line in """Раскладки клавиатуры~Keyboard layouts
+Регион системы (Страна и формат)~System region (country and format)
+Основной язык интерфейса Windows~Windows display language
+Основной цвет Windows (Акцент)~Windows accent color
+Цвет выделения Windows (Рамка и текст)~Selection color (frame and text)
+Обои рабочего стола~Desktop wallpaper
+Изменение курсора Windows~Mouse cursor
+Перезаход~Sign out
+Перезагрузка~Restart
++ Добавить~+ Add
+Удалить выбранную~Remove selected
+Удалить~Delete
+Обновить~Refresh
+Применить регион~Apply region
+Применить~Apply
+Применить режим~Apply fit
+Сделать основным~Set as default
+Параметры языков Windows~Windows language settings
+Палитра...~Palette...
+Сбросить~Reset
+Выбрать файл...~Choose file...
++ Папка~+ Folder
++ Файл~+ File
+Очистить старые~Clean old
+Проверить~Check
+Открыть Безопасность Windows~Open Windows Security
+Запустить от Админа~Run as admin
+Перезапустить Проводник~Restart Explorer
+Также поменять региональный формат (даты, время, валюта)~Also change regional format (date, time, currency)
+Окрашивать заголовки и границы окон~Color title bars and window borders
+Окрашивать «Пуск» и панель задач~Color Start and taskbar
+Режим ОС:~OS mode:
+Режим Windows 10~Windows 10 mode
+Режим Windows 11~Windows 11 mode
+Заполнение~Fill
+По размеру~Fit
+Растянуть~Stretch
+Замостить~Tile
+По центру~Center
+Расширить~Span
+По умолчанию Windows (Без схемы)~Windows default (no scheme)
+Стандартные системные курсоры~Standard system cursors
+Загрузка...~Loading...
+Обновление...~Refreshing...
+Нет превью~No preview
+Обои не заданы~No wallpaper set
+Готово. Актуальные значения загружены из реестра.~Ready. Current values loaded from the registry.
+Статусы настроек обновлены из реестра.~Settings state refreshed from the registry.""".splitlines())
+
+# длинные тексты узнаются по началу строки
+START_EN = dict(line.split("~", 1) for line in """Добавляйте новые~Add or remove keyboard layouts. Changes apply at once (Win + Space).
+Меняет страну/регион~Changes the Windows country and, optionally, the date, time and currency format.
+Выбирайте основной язык~Choose the display language from installed language packs.
+Меняет системный цвет~Changes the system accent color. Pick a preset or any shade.
+Меняет цвет заливки~Changes the selection color. Restart Explorer to update the desktop frame.
+Выберите системную~Choose a cursor scheme, or add a folder or file with .cur/.ani cursors.
+Пока Tamper Protection~While Tamper Protection is on, Windows blocks changes to Defender.
+Сначала откройте~Open Windows Security, turn off Tamper Protection, then press Check.
+Можно управлять~Defender settings can be changed with administrator rights.
+Служба Defender~The Defender service is stopped or unavailable. Check manually if needed.""".splitlines())
+
+PARTS_EN = [line.split("~", 1) for line in """Защита от подделки (Tamper Protection): проверка...~Tamper Protection: checking...
+Защита от подделки (Tamper Protection): ВКЛЮЧЕНА~Tamper Protection: ON
+Защита от подделки (Tamper Protection): ОТКЛЮЧЕНА~Tamper Protection: OFF
+Защита от подделки (Tamper Protection): не удалось определить~Tamper Protection: unknown
+Права: Администратор~Rights: Administrator
+Права: Обычный пользователь~Rights: Standard user
+Авто (~Auto (
+Сейчас: ~Current: 
+ • формат: ~ • format: 
+ • сейчас: ~ • current: 
+Установлено: ~Installed: 
+Добавленная • файлов: ~Added • files: 
+Системная • файлов: ~System • files: 
+[Добавлен]~[Added]
+[Система]~[System]
+Показано: ~Shown: 
+[Вкл]~[On]
+[Выкл]~[Off]
+ — нажмите «Перезапустить Проводник» для применения.~ — press “Restart Explorer” to apply.
+ — вступит в силу после перезагрузки ПК.~ — takes effect after a restart.
+Выполняется ~Working on 
+Выполнено ~Done 
+Шаг ~Step 
+Готово~Done""".splitlines()]
+
+REGIONS_EN = "Russia|USA|United Kingdom|Belarus|Kazakhstan|Ukraine|Germany|Poland|France|Turkey|Netherlands|Spain|Italy|Canada|Australia|Japan|China|South Korea|Brazil|UAE|Serbia|Georgia|Armenia|Uzbekistan".split("|")
+LAYOUTS_EN = "Russian|Russian (Typewriter)|English (US)|English (UK)|Ukrainian (Enhanced)|Ukrainian|Belarusian|Kazakh|German|French|Spanish|Italian|Polish (Programmers)|Turkish (Q)|Czech|Portuguese (Brazil)|Japanese IME|Chinese Pinyin|Korean IME|Arabic (101)".split("|")
+
+
+def english(text):
+    if text in UI_EN:
+        return UI_EN[text]
+    for start, result in START_EN.items():
+        if text.startswith(start):
+            return result
+    for ru, en in PARTS_EN:
+        text = text.replace(ru, en)
+    return text
+
+
+def translate(window):
+    for card, description in zip(window.cards, DESC_EN.splitlines()):
+        # порядок карточек совпадает с порядком TITLES_EN
+        card.tweak.title = TITLES_EN.get(card.tweak.id, card.tweak.title)
+        card.tweak.description = description
+        card.title_label.setText(card.tweak.title)
+        card.desc_label.setText(description)
+    for cls in (QLabel, QAbstractButton):
+        original = cls.setText
+        cls.setText = lambda self, text, f=original: f(self, english(text))
+        for widget in window.findChildren(cls):
+            widget.setText(widget.text())
+    for combo in window.findChildren(QComboBox):
+        for i in range(combo.count()):
+            text = combo.itemText(i)
+            if "GeoID" in text and i < len(REGIONS_EN):
+                text = REGIONS_EN[i] + text[text.index(" ("):]
+            elif text.endswith("]") and i < len(LAYOUTS_EN):
+                text = LAYOUTS_EN[i] + text[text.rindex(" ["):]
+            combo.setItemText(i, english(text))
+    for name in ("information", "warning", "question"):
+        show = getattr(QMessageBox, name)
+        setattr(QMessageBox, name, staticmethod(
+            lambda parent, title, text, *rest, f=show: f(parent, english(title), english(text), *rest)))
+
+
+VERSION = "1.0"
+REPO = "WInCommada/CustomWindows"
+RELEASES = f"https://github.com/{REPO}/releases"
+
+
+def version_key(tag):
+    """1.0vBeta < 1.0v < 1.0.1 < 1.1"""
+    found = re.search(r"\d+(\.\d+)*", tag)
+    if not found:
+        return (0, 0, 0), 0
+    numbers = [int(n) for n in found.group().split(".")] + [0, 0]
+    return tuple(numbers[:3]), 0 if re.search("alpha|beta|rc", tag, re.I) else 1
+
+
+def latest_tag():
+    url = f"https://api.github.com/repos/{REPO}/releases/latest"
+    try:
+        with urllib.request.urlopen(url, timeout=6) as response:
+            return json.load(response)["tag_name"]
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return ""  # релизов пока нет
+        raise
+
+
+def check_updates(window, silent):
+    """silent=True: молчать, если обновлений нет или нет интернета."""
+    en = window.config["lang"] == "en"
+    result = {}
+
+    def work():
+        try:
+            result["tag"] = latest_tag()
+        except Exception as error:
+            result["error"] = str(error)
+
+    def done():
+        tag = result.get("tag", "")
+        if "error" not in result and version_key(tag) > version_key(VERSION):
+            if ask(window, "CustomWindows", f"New version {tag}. Open the download page?" if en
+                   else f"Вышла версия {tag}. Открыть страницу загрузки?"):
+                os.startfile(RELEASES)
+        elif not silent:
+            if "error" in result:
+                text = ("Check failed: " if en else "Не удалось проверить: ") + result["error"]
+            else:
+                text = ("You have the latest version: " if en
+                        else "У вас последняя версия: ") + VERSION
+            QMessageBox.information(window, "CustomWindows", text)
+        window.update_thread = None
+
+    if getattr(window, "update_thread", None):
+        return
+    thread = QThread(window)
+    thread.run = work
+    thread.finished.connect(done)
+    window.update_thread = thread
+    thread.start()
+
+
+def settings_page(window):
+    config = window.config
+    en = config["lang"] == "en"
+
+    def tr(ru, eng):
+        return eng if en else ru
+
+    def apply_look():
+        window.glass, window.tint = config["glass"], config["tint"]
+        window.setWindowOpacity(max(70, min(100, config["opacity"])) / 100)
+        window.centralWidget().update()
+
+    def change(key, value):
+        config[key] = value
+        apply_look()
+        try:
+            save(CONFIG, config)
+        except OSError:
+            window._set_status(tr("Настройки не сохранены.", "Settings not saved."))
+
+    card = QFrame()
+    card.setObjectName("TweakCard")
+    form = QFormLayout(card)
+    form.setSpacing(14)
+
+    def check(key, ru, eng):
+        box = QCheckBox(tr(ru, eng))
+        box.setChecked(config[key])
+        box.toggled.connect(lambda v: change(key, v))
+        form.addRow(box)
+
+    def slider(key, low, high, ru, eng):
+        bar = QSlider(Qt.Horizontal)
+        bar.setRange(low, high)
+        bar.setValue(config[key])
+        bar.valueChanged.connect(lambda v: change(key, v))
+        form.addRow(tr(ru, eng), bar)
+
+    check("glass", "Размытое стекло", "Blurred glass")
+    slider("tint", 60, 240, "Затемнение стекла", "Glass darkness")
+    slider("opacity", 70, 100, "Непрозрачность окна", "Window opacity")
+    lang = QComboBox()
+    lang.addItems(["Русский", "English"])
+    lang.setCurrentIndex(1 if en else 0)
+
+    def set_lang(index):
+        change("lang", "en" if index else "ru")
+        QMessageBox.information(window, "CustomWindows",
+                                "Перезапустите программу. / Restart the app.")
+
+    lang.currentIndexChanged.connect(set_lang)
+    form.addRow(tr("Язык программы", "App language"), lang)
+    check("confirm_power", "Спрашивать перед выключением и перезагрузкой",
+          "Confirm shutdown and restart")
+    check("remember", "Открывать последнюю вкладку", "Open the last tab")
+    check("updates", "Проверять обновления при запуске", "Check for updates at startup")
+    update = QPushButton(tr(f"Проверить обновления (версия {VERSION})",
+                            f"Check for updates (version {VERSION})"))
+    update.clicked.connect(lambda: check_updates(window, False))
+    form.addRow(update)
+    folder = QPushButton(tr("Открыть папку с данными", "Open data folder"))
+    folder.clicked.connect(lambda: (os.makedirs(DATA, exist_ok=True), os.startfile(DATA)))
+    form.addRow(folder)
+
+    sidebar = window.sidebar
+    item = QListWidgetItem("Настройки", sidebar)
+    item.setIcon(QFileIconProvider().icon(QFileInfo(os.path.join(
+        os.environ.get("SystemRoot", "C:/Windows"), "System32", "control.exe"))))
+    names = [sidebar.item(i).text() for i in range(sidebar.count())]
+    window.cards_layout.insertWidget(0, card)
+    card.hide()
+    title = window.findChild(QLabel, "PageTitle")
+
+    def select(row):
+        window._on_category_changed(names[row])
+        card.setVisible(row == len(names) - 1)
+        window.search_input.setVisible(row != len(names) - 1)
+        window.count_label.setVisible(row != len(names) - 1)
+        if title:
+            title.setText(TABS_EN[row] if en else names[row])
+        if config["remember"]:
+            change("last", row)
+
+    try:
+        sidebar.currentTextChanged.disconnect()
+    except TypeError:
+        pass  # обработчиков ещё нет
+    sidebar.currentRowChanged.connect(select)
+    if en:
+        for i, text in enumerate(TABS_EN):
+            sidebar.item(i).setText(text)
+        for c in window.cards:
+            c.title_label.setText(TITLES_EN.get(c.tweak.id, c.tweak.title))
+        for action in window.menuBar().findChildren(QAction):
+            action.setText(MENU_EN.get(action.text(), action.text()))
+        for button in window.findChildren(QPushButton):
+            button.setText(MENU_EN.get(button.text(), button.text()))
+        window.search_input.setPlaceholderText("Search settings...")
+        translate(window)
+    apply_look()
+    start = config["last"] if config["remember"] and 0 <= config["last"] < len(names) else 0
+    sidebar.setCurrentRow(start)
+    select(start)
+    if config["updates"]:
+        QTimer.singleShot(2000, lambda: check_updates(window, True))
+
+
+DESK = r"Control Panel\Desktop"
+ACCESS = r"Control Panel\Accessibility"
+ADVANCED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+CDM = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"
+
+# ползунок: (ru, en, раздел, имя, по умолчанию, мин, макс, код SystemParametersInfo)
+# галочка:  (ru, en, раздел, имя, по умолчанию, значение при включённой галочке)
+OPTIONS = {
+    "instant_menus": [("Задержка меню, мс", "Menu delay, ms", DESK, "MenuShowDelay", "400", 0, 1000, 0x6B)],
+    "disable_mouse_accel": [("Скорость указателя", "Pointer speed", r"Control Panel\Mouse",
+                             "MouseSensitivity", "10", 1, 20, 0x71)],
+    "auto_end_tasks": [
+        ("Считать зависшей через, мс", "Treat as hung after, ms", DESK, "HungAppTimeout", "5000", 1000, 20000, None),
+        ("Ждать закрытия, мс", "Wait before closing, ms", DESK, "WaitToKillAppTimeout", "20000", 2000, 30000, None)],
+    "disable_sticky_keys": [
+        ("Отключить окно фильтрации ввода", "Disable Filter Keys prompt",
+         ACCESS + r"\Keyboard Response", "Flags", "126", "122"),
+        ("Отключить окно переключения клавиш", "Disable Toggle Keys prompt",
+         ACCESS + r"\ToggleKeys", "Flags", "62", "58")],
+    "show_hidden": [("Показывать защищённые системные файлы", "Show protected system files",
+                     ADVANCED, "ShowSuperHidden", 0, 1)],
+    "disable_start_ads": [
+        ("Не устанавливать предлагаемые приложения", "No auto-installed apps", CDM, "SilentInstalledAppsEnabled", 1, 0),
+        ("Убрать советы Windows", "No Windows tips", CDM, "SoftLandingEnabled", 1, 0),
+        ("Убрать подсказки на экране блокировки", "No lock screen tips", CDM, "RotatingLockScreenOverlayEnabled", 1, 0)],
+}
+
+
+def write_option(window, card, option, value):
+    path, name, default = option[2:5]
+    hkcu = winreg.HKEY_CURRENT_USER
+    try:
+        kind = winreg.REG_SZ if isinstance(default, str) else winreg.REG_DWORD
+        window.app_module.reg_write(hkcu, path, name, type(default)(value), kind)
+        code = option[7] if len(option) == 8 else None
+        if code == 0x6B:  # значение передаётся вторым аргументом
+            ctypes.windll.user32.SystemParametersInfoW(code, int(value), None, 3)
+        elif code == 0x71:  # значение передаётся третьим аргументом
+            ctypes.windll.user32.SystemParametersInfoW(code, 0, ctypes.c_void_p(int(value)), 3)
+        card.refresh_from_registry()
+    except Exception as exc:
+        window._set_status(f"Ошибка: {exc}")
+
+
+def fill_panel(window, card, layout):
+    while layout.count():
+        layout.takeAt(0).widget().deleteLater()
+    en = window.config["lang"] == "en"
+    resets = []
+    for option in OPTIONS[card.tweak.id]:
+        ru, eng, path, name, default = option[:5]
+        value = window.app_module.reg_read(winreg.HKEY_CURRENT_USER, path, name, default)
+        title = eng if en else ru
+        if len(option) == 6:
+            control = QCheckBox(title)
+            control.setObjectName("SmallCheck")
+            control.setChecked(str(value) == str(option[5]))
+            control.toggled.connect(lambda on, o=option: write_option(
+                window, card, o, o[5] if on else o[4]))
+            resets.append(lambda c=control: c.setChecked(False))
+            layout.addWidget(control)
+            continue
+        label = QLabel()
+        bar = QSlider(Qt.Horizontal)
+        bar.setRange(option[5], option[6])
+        bar.setValue(int(value) if str(value).isdigit() else int(default))
+        bar.setTracking(False)  # запись только после отпускания
+
+        def show(v, lab=label, text=title):
+            lab.setText(f"{text}: {v}")
+
+        show(bar.value())
+        bar.sliderMoved.connect(show)
+        bar.valueChanged.connect(lambda v, o=option, f=show: (f(v), write_option(window, card, o, v)))
+        resets.append(lambda b=bar, d=default: b.setValue(int(d)))
+        layout.addWidget(label)
+        layout.addWidget(bar)
+    reset = QPushButton("Reset to default" if en else "Сбросить по умолчанию")
+    reset.clicked.connect(lambda: [f() for f in resets])
+    layout.addWidget(reset, 0, Qt.AlignLeft)
+
+
+def add_options(window):
+    for card in window.cards:
+        if card.tweak.id not in OPTIONS:
+            continue
+        arrow = QPushButton("\uE76C")  # стрелка вправо
+        arrow.setFixedSize(30, 30)
+        arrow.setCursor(Qt.PointingHandCursor)
+        arrow.setStyleSheet("QPushButton{background:transparent;border:none;padding:0;"
+                            "font-family:'Segoe MDL2 Assets';font-size:11px;}"
+                            "QPushButton:hover{background:rgba(255,255,255,25);}")
+        card.layout().itemAt(0).layout().addWidget(arrow, 0, Qt.AlignVCenter)
+
+        outer = QWidget()
+        indent = QVBoxLayout(outer)
+        indent.setContentsMargins(28, 0, 0, 0)  # отступ от левого края
+        box = QFrame()
+        box.setObjectName("OptionsBox")
+        box.setStyleSheet("#OptionsBox{border:none;border-left:2px solid #4cc2ff;}")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(14, 4, 0, 4)
+        indent.addWidget(box)
+        card.layout().addWidget(outer)
+        outer.hide()
+
+        def toggle(_=False, c=card, a=arrow, o=outer, inner=layout):
+            opening = o.isHidden()
+            if opening:
+                fill_panel(window, c, inner)
+                o.setEnabled(c.switch.isEnabled())
+            o.setVisible(opening)
+            a.setText("\uE70D" if opening else "\uE76C")
+
+        arrow.clicked.connect(toggle)
+
+
+DEFENDER_IDS = ("defender_disable_rt", "defender_disable_cloud", "defender_disable_policy")
+NOISY_STEP = ("powershell", "set-mppreference", "mapsreporting")
+
+
+def harden_defender(window, app):
+    """Убирает запуск PowerShell/Set-MpPreference из твиков Defender.
+    Антивирусы особенно часто ругаются на эту связку, а групповые политики
+    в реестре работают и без неё; gpupdate только ускоряет их применение."""
+    for card in window.cards:
+        if card.tweak.id not in DEFENDER_IDS or card.tweak.steps_builder is None:
+            continue
+        original = card.tweak.steps_builder
+
+        def wrapped(enabled, original=original):
+            steps = [(label, fn) for label, fn in original(enabled)
+                     if not any(word in label.lower() for word in NOISY_STEP)]
+
+            def refresh():
+                try:
+                    import subprocess
+                    subprocess.run(["gpupdate", "/force"], capture_output=True,
+                                   timeout=25, creationflags=app.CREATE_NO_WINDOW)
+                except Exception:
+                    pass  # необязательный шаг: политика и так применится сама
+
+            steps.append((tr_gpupdate(window), refresh))
+            return steps
+
+        card.tweak.steps_builder = wrapped
+
+
+def tr_gpupdate(window):
+    return ("Refreshing group policy (gpupdate)..." if window.config["lang"] == "en"
+            else "Обновление групповых политик (gpupdate)...")
+
+
+def activate_windows(window):
+    en = window.config["lang"] == "en"
+    title = "Activate Windows" if en else "Активировать Windows"
+    text = (f"This opens PowerShell and runs:\n{ACTIVATE_COMMAND}\n\nContinue?" if en else
+            f"Откроется PowerShell и выполнится команда:\n{ACTIVATE_COMMAND}\n\nПродолжить?")
+    if not ask(window, title, text):
+        return
+    try:
+        subprocess.Popen(["powershell", "-NoExit", "-Command", ACTIVATE_COMMAND])
+    except Exception as exc:
+        QMessageBox.warning(window, title, str(exc))
+
+
+def install(window, app):
+    window.config = load_config()
+    window.app_module = app
+    for card in window.cards:
+        guard(window, app, card)
+    if not os.path.exists(ORIGINAL):
+        try:
+            save(ORIGINAL, states(window))
+        except OSError:
+            pass
+
+    bar = window.menuBar()
+    bar.setStyleSheet(
+        "QMenuBar{background:#202020;} QMenuBar::item{padding:6px 12px;}"
+        "QMenuBar::item:selected{background:#383838;} QMenu{background:#2b2b2b;"
+        "border:1px solid #454545;} QMenu::item{padding:7px 28px;}"
+        "QMenu::item:selected{background:#404040;}")
+
+    def menu(title, *entries):
+        m = bar.addMenu(title)
+        for entry in entries:
+            if entry is None:
+                m.addSeparator()
+            else:
+                m.addAction(entry[0]).triggered.connect(lambda _=False, f=entry[1]: f())
+
+    def off(title, args, warning=""):
+        return title, lambda: power(window, title, args, warning)
+
+    def run(*command):
+        return lambda: os.startfile(command[0], *command[1:])
+
+    lost = "Несохранённые данные будут потеряны."
+    menu("Питание",
+         off("Завершить работу", ["/s"]),
+         off("Перезагрузить", ["/r"]),
+         off("Перезагрузить в среду восстановления (WinRE)", ["/r", "/o"]),
+         off("Перезагрузить в BIOS/UEFI", ["/r", "/fw"], "Работает только на UEFI."),
+         None,
+         off("Экстренное завершение работы", ["/s", "/f"], lost),
+         off("Экстренная перезагрузка", ["/r", "/f"], lost))
+    menu("Восстановление",
+         ("Создать точку восстановления", lambda: restore_point(window, app)),
+         ("Восстановление системы...", run("rstrui.exe")),
+         None,
+         ("Вернуть переключатели как при первом запуске",
+          lambda: load_profile(window, ORIGINAL)),
+         ("Сохранить профиль...", lambda: export_profile(window)),
+         ("Загрузить профиль...", lambda: import_profile(window)))
+    menu("Инструменты",
+         ("Активировать Windows", lambda: activate_windows(window)),
+         None,
+         ("Автозагрузка...", lambda: startup(window)),
+         ("Очистить временные файлы...", lambda: cleanup(window)),
+         None,
+         ("Диспетчер задач", run("taskmgr.exe")),
+         ("Диспетчер устройств", run("devmgmt.msc")),
+         ("Службы", run("services.msc")),
+         ("Параметры меню «Пуск»", run("ms-settings:personalization-start")))
+    settings_page(window)
+    add_options(window)
+    harden_defender(window, app)
+
+
 def main() -> None:
     set_app_user_model_id(APP_USER_MODEL_ID)
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -5054,6 +6092,7 @@ def main() -> None:
         app.setWindowIcon(app_icon)
 
     app.setStyleSheet(DARK_STYLESHEET)
+    patch(sys.modules[__name__])
     window = WindowsTweakerWindow(app_icon)
     window.show()
     sys.exit(app.exec_())
